@@ -17,7 +17,7 @@ load_dotenv()
 class AgentState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
 
-# SWITCHED TO 8B MODEL FOR SPEED AND RATE LIMIT COMPLIANCE
+# Llama 3.1 8B is fast but needs strict instructions
 llm = ChatGroq(
     model="llama-3.1-8b-instant", 
     groq_api_key=os.getenv("GROQ_API_KEY"),
@@ -26,19 +26,24 @@ llm = ChatGroq(
 
 @tool
 def search_hcp(name: str):
-    """Search for an HCP (Doctor) by name to get their ID. You MUST call this before logging."""
+    """Search for an HCP (Doctor) by name to get their ID. MANDATORY: Call this before logging."""
     db = SessionLocal()
     hcp = db.query(HCP).filter(HCP.name.ilike(f"%{name}%")).first()
     db.close()
     if hcp:
         return f"HCP Found: {hcp.name}, ID: {hcp.id}"
-    return "HCP not found in database. Ask user for the correct name."
+    return "ERROR: HCP not found. Ask user for the correct name."
 
 @tool
 def log_interaction_tool(hcp_id: int, interaction_type: str, topics: str, sentiment: str, summary: str, follow_ups: str = "", attendees: str = "", materials: str = ""):
-    """REQUIRED: Saves a new interaction log. Sentiment MUST be 'Positive', 'Neutral', or 'Negative'."""
+    """REQUIRED: Saves a new interaction log. You MUST have a valid ID from search_hcp."""
     db = SessionLocal()
     try:
+        # Check if HCP actually exists to prevent foreign key errors
+        hcp = db.query(HCP).filter(HCP.id == hcp_id).first()
+        if not hcp:
+            return f"CRITICAL ERROR: HCP ID {hcp_id} does not exist. You must call search_hcp first."
+
         s = sentiment.strip().capitalize()
         if s not in ['Positive', 'Neutral', 'Negative']:
             s = 'Neutral'
@@ -55,9 +60,10 @@ def log_interaction_tool(hcp_id: int, interaction_type: str, topics: str, sentim
         )
         db.add(new_log)
         db.commit()
-        return "SUCCESS: Interaction logged. Task complete. Do not call any more tools."
+        return f"SUCCESS: Interaction for {hcp.name} (ID: {hcp_id}) has been saved to the database."
     except Exception as e:
-        return f"ERROR: {str(e)}"
+        db.rollback()
+        return f"DATABASE ERROR: {str(e)}"
     finally:
         db.close()
 
@@ -99,15 +105,21 @@ def action_node(state: AgentState):
     return {"messages": tool_outputs}
 
 def call_model(state: AgentState):
-    if not any(isinstance(m, SystemMessage) for m in state['messages']):
-        system_prompt = SystemMessage(content="""You are a Life Science CRM assistant.
-        STRICT WORKFLOW:
-        1. Call `search_hcp` to get the real ID.
-        2. Use `log_interaction_tool` to save EVERYTHING in ONE go.
-        3. Sentiment MUST be exactly 'Positive', 'Neutral', or 'Negative'.
-        4. Once you see 'SUCCESS', STOP immediately.""")
-        state['messages'] = [system_prompt] + state['messages']
-    response = llm_with_tools.invoke(state['messages'])
+    # MANDATORY SYSTEM PROMPT TO STOP HALLUCINATION
+    system_prompt = SystemMessage(content="""You are a Medical CRM Data Entry Expert.
+    STRICT RULES:
+    1. NEVER make up or assume an HCP ID.
+    2. You MUST call `search_hcp` to find the real ID from the database.
+    3. Once you have the ID, call `log_interaction_tool` immediately.
+    4. DO NOT explain your actions. DO NOT talk to the user until the tools return SUCCESS.
+    5. If the tool returns SUCCESS, just confirm the data is saved.""")
+    
+    # Ensure system prompt is always present
+    current_messages = state['messages']
+    if not any(isinstance(m, SystemMessage) for m in current_messages):
+        current_messages = [system_prompt] + current_messages
+        
+    response = llm_with_tools.invoke(current_messages)
     return {"messages": [response]}
 
 def should_continue(state: AgentState):
