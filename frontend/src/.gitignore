@@ -1,0 +1,21 @@
+# Secrets
+.env
+*.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.env/
+.venv/
+*.db
+
+# Node / React
+node_modules/
+dist/
+build/
+.DS_Store
+
+# Logs
+*.log
